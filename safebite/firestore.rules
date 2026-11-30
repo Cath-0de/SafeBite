@@ -22,12 +22,19 @@ service cloud.firestore {
       return !(field in incoming()) || (incoming()[field] is list && incoming()[field].size() <= maxLen);
     }
 
+    // The meal log's UC symptom fields, on an entry or its follow-up check-in (lib/meals.ts).
+    function validSymptoms(m) {
+      return (!('symptoms' in m) || (m.symptoms is list && m.symptoms.hasOnly(['urgency', 'cramping', 'bloating', 'diarrhea', 'blood'])))
+        && (!('bowelMovements' in m) || (m.bowelMovements is int && m.bowelMovements >= 0 && m.bowelMovements <= 30));
+    }
+
     // ---- profiles/{uid} ----
     function validProfileFields() {
-      return incoming().keys().hasOnly(['email', 'name', 'createdAt', 'allergens', 'hasUC', 'currentState', 'energyLevel', 'updatedAt'])
+      return incoming().keys().hasOnly(['email', 'name', 'createdAt', 'allergens', 'allergyDetails', 'hasUC', 'currentState', 'energyLevel', 'updatedAt'])
         && incoming().keys().hasAll(['email', 'name', 'createdAt', 'allergens', 'currentState', 'energyLevel', 'updatedAt'])
         && incoming().name is string && incoming().name.size() <= 100
         && incoming().allergens is list && incoming().allergens.size() <= 50
+        && (!('allergyDetails' in incoming()) || (incoming().allergyDetails is map && incoming().allergyDetails.size() <= 50))
         && (!('hasUC' in incoming()) || incoming().hasUC is bool)
         && incoming().currentState in ['flare', 'remission']
         && incoming().energyLevel in ['low', 'medium', 'high']
@@ -73,14 +80,26 @@ service cloud.firestore {
       match /logs/{logId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && incoming().keys().hasOnly(['loggedAt', 'mealDescription', 'ingredients', 'symptomScore', 'notes'])
+          && incoming().keys().hasOnly(['loggedAt', 'mealDescription', 'mealType', 'recipeId', 'recipeThumbnail', 'ingredients', 'symptomScore', 'symptoms', 'bowelMovements', 'followUp', 'notes'])
           && incoming().keys().hasAll(['loggedAt', 'mealDescription', 'symptomScore'])
           && incoming().loggedAt is timestamp
           && incoming().mealDescription is string
           && incoming().mealDescription.size() > 0 && incoming().mealDescription.size() <= 1000
           && incoming().symptomScore is number
           && incoming().symptomScore >= 0 && incoming().symptomScore <= 10
+          && (!('mealType' in incoming()) || incoming().mealType in ['breakfast', 'lunch', 'dinner', 'snack'])
+          && optionalString('recipeId', 40)
+          && optionalString('recipeThumbnail', 500)
           && optionalList('ingredients', 100)
+          && validSymptoms(incoming())
+          && (!('followUp' in incoming()) || (
+            incoming().followUp is map
+            && incoming().followUp.keys().hasOnly(['at', 'symptomScore', 'symptoms', 'bowelMovements', 'onset'])
+            && incoming().followUp.at is timestamp
+            && incoming().followUp.symptomScore is number
+            && incoming().followUp.symptomScore >= 0 && incoming().followUp.symptomScore <= 10
+            && validSymptoms(incoming().followUp)
+            && (!('onset' in incoming().followUp) || incoming().followUp.onset in ['1h', '4h', '12h', 'next-day'])))
           && optionalString('notes', 2000);
       }
 
@@ -105,6 +124,82 @@ service cloud.firestore {
         allow read: if isOwner(uid) && docId == 'current';
         allow write: if false;
       }
+    }
+
+    // ---- products/{barcode} ----
+    // Products Open Food Facts and USDA lacked: AI web-search results ('ai') and
+    // versions people typed from the packet ('user'). Any signed-in user can read
+    // them or add a missing one. Only whoever typed in a 'user' version can change
+    // it; corrections to anything else go through productReports for review.
+    match /products/{barcode} {
+      function validProduct() {
+        return barcode.matches('^[0-9]{6,14}$')
+          && incoming().keys().hasOnly(['name', 'brand', 'ingredientsText', 'source', 'sources', 'addedBy', 'updatedAt'])
+          && incoming().keys().hasAll(['name', 'brand', 'ingredientsText', 'source', 'addedBy', 'updatedAt'])
+          && incoming().source in ['ai', 'user']
+          && optionalList('sources', 10)
+          && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 300
+          && incoming().brand is string && incoming().brand.size() <= 200
+          && incoming().ingredientsText is string && incoming().ingredientsText.size() > 0 && incoming().ingredientsText.size() <= 5000
+          && incoming().addedBy == request.auth.uid
+          && incoming().updatedAt == request.time;
+      }
+
+      allow read: if request.auth != null;
+      allow create: if request.auth != null && validProduct();
+      allow update: if request.auth != null && validProduct()
+        && incoming().source == 'user'
+        && resource.data.get('source', 'user') == 'user'
+        && resource.data.addedBy == request.auth.uid;
+    }
+
+    // ---- productReports/{reportId} ----
+    // "This is wrong" reports with a corrected version, reviewed by hand in the
+    // Firebase console (which ignores these rules). Users can only file new ones.
+    match /productReports/{reportId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && incoming().keys().hasOnly(['barcode', 'reason', 'proposed', 'reportedBy', 'status', 'createdAt'])
+        && incoming().keys().hasAll(['barcode', 'reason', 'proposed', 'reportedBy', 'status', 'createdAt'])
+        && incoming().barcode is string && incoming().barcode.matches('^[0-9]{6,14}$')
+        && incoming().reason is string && incoming().reason.size() <= 1000
+        && incoming().proposed is map
+        && incoming().proposed.keys().hasOnly(['name', 'brand', 'ingredientsText'])
+        && incoming().proposed.keys().hasAll(['name', 'brand', 'ingredientsText'])
+        && incoming().proposed.name is string && incoming().proposed.name.size() <= 300
+        && incoming().proposed.brand is string && incoming().proposed.brand.size() <= 200
+        && incoming().proposed.ingredientsText is string && incoming().proposed.ingredientsText.size() <= 5000
+        && incoming().reportedBy == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+    }
+
+    // ---- recipes/{recipeId} ----
+    // Recipes users wrote. Private ones only the owner can read; shared ones any
+    // signed-in user can. Only the owner can change or delete one.
+    match /recipes/{recipeId} {
+      function validRecipe() {
+        return incoming().keys().hasOnly(['name', 'category', 'area', 'instructions', 'ingredients', 'tags', 'shared', 'source', 'sourceUrl', 'ownerId', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasAll(['name', 'category', 'area', 'instructions', 'ingredients', 'tags', 'shared', 'ownerId', 'createdAt', 'updatedAt'])
+          && (!('source' in incoming()) || incoming().source == 'ai')
+          && (!('sourceUrl' in incoming()) || (incoming().sourceUrl is string && incoming().sourceUrl.size() <= 500 && incoming().sourceUrl.matches('^https?://.+')))
+          && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 200
+          && incoming().category is string && incoming().category.size() <= 60
+          && incoming().area is string && incoming().area.size() <= 60
+          && incoming().instructions is string && incoming().instructions.size() > 0 && incoming().instructions.size() <= 20000
+          && incoming().ingredients is list && incoming().ingredients.size() > 0 && incoming().ingredients.size() <= 50
+          && incoming().tags is list && incoming().tags.size() <= 10
+          && incoming().shared is bool
+          && incoming().ownerId == request.auth.uid
+          && incoming().updatedAt == request.time;
+      }
+
+      allow read: if request.auth != null && (resource.data.shared == true || resource.data.ownerId == request.auth.uid);
+      allow create: if request.auth != null && validRecipe() && incoming().createdAt == request.time;
+      allow update: if request.auth != null && validRecipe()
+        && resource.data.ownerId == request.auth.uid
+        && incoming().createdAt == resource.data.createdAt;
+      allow delete: if request.auth != null && resource.data.ownerId == request.auth.uid;
     }
 
     // ---- rules/{ruleId} ----
