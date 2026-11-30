@@ -22,6 +22,12 @@ service cloud.firestore {
       return !(field in incoming()) || (incoming()[field] is list && incoming()[field].size() <= maxLen);
     }
 
+    // The meal log's UC symptom fields, on an entry or its follow-up check-in (lib/meals.ts).
+    function validSymptoms(m) {
+      return (!('symptoms' in m) || (m.symptoms is list && m.symptoms.hasOnly(['urgency', 'cramping', 'bloating', 'diarrhea', 'blood'])))
+        && (!('bowelMovements' in m) || (m.bowelMovements is int && m.bowelMovements >= 0 && m.bowelMovements <= 30));
+    }
+
     // ---- profiles/{uid} ----
     function validProfileFields() {
       return incoming().keys().hasOnly(['email', 'name', 'createdAt', 'allergens', 'allergyDetails', 'hasUC', 'currentState', 'energyLevel', 'updatedAt'])
@@ -74,7 +80,7 @@ service cloud.firestore {
       match /logs/{logId} {
         allow read, delete: if isOwner(uid);
         allow create, update: if isOwner(uid)
-          && incoming().keys().hasOnly(['loggedAt', 'mealDescription', 'mealType', 'recipeId', 'recipeThumbnail', 'ingredients', 'symptomScore', 'notes'])
+          && incoming().keys().hasOnly(['loggedAt', 'mealDescription', 'mealType', 'recipeId', 'recipeThumbnail', 'ingredients', 'symptomScore', 'symptoms', 'bowelMovements', 'followUp', 'notes'])
           && incoming().keys().hasAll(['loggedAt', 'mealDescription', 'symptomScore'])
           && incoming().loggedAt is timestamp
           && incoming().mealDescription is string
@@ -85,6 +91,15 @@ service cloud.firestore {
           && optionalString('recipeId', 40)
           && optionalString('recipeThumbnail', 500)
           && optionalList('ingredients', 100)
+          && validSymptoms(incoming())
+          && (!('followUp' in incoming()) || (
+            incoming().followUp is map
+            && incoming().followUp.keys().hasOnly(['at', 'symptomScore', 'symptoms', 'bowelMovements', 'onset'])
+            && incoming().followUp.at is timestamp
+            && incoming().followUp.symptomScore is number
+            && incoming().followUp.symptomScore >= 0 && incoming().followUp.symptomScore <= 10
+            && validSymptoms(incoming().followUp)
+            && (!('onset' in incoming().followUp) || incoming().followUp.onset in ['1h', '4h', '12h', 'next-day'])))
           && optionalString('notes', 2000);
       }
 

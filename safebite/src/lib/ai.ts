@@ -72,6 +72,42 @@ export async function suggestIngredients(meal: string): Promise<string[]> {
   return (Array.isArray(ingredients) ? ingredients : []).filter((i): i is string => typeof i === 'string')
 }
 
+export interface PatternGuide {
+  summary: string // the main thing the log shows
+  watch: { ingredient: string; why: string; try: string }[] // foods to watch, each one the app found
+  safe: string // how to build meals around the better-day foods; may be ''
+  plan: string[] // steps for the next week
+}
+
+// A short guide to the log's food patterns (lib/insights.ts), grounded in the
+// numbers and the meals behind them. Throws if the AI can't be reached.
+export async function explainPatterns(input: {
+  patterns: {
+    ingredient: string
+    kind: 'trigger' | 'safe'
+    meals: number
+    withIt: number
+    without: number
+    onset?: string
+    alsoHad?: string // another trigger in every bad meal with this one
+    related?: { name: string; family: string; meals: number; score: number }[] // other names for it in the log
+  }[]
+  together: { foods: [string, string]; meals: number }[]
+  meals: { meal: string; score: number; symptoms: string[]; ingredients: string[]; note: string }[]
+  flare: boolean
+  hasUC: boolean
+  allergies: string[] // labels of the allergies already on their profile
+}): Promise<PatternGuide> {
+  const reply = await callWorker<Partial<PatternGuide>>('/ai/insights', input)
+  const text = (v: unknown) => (typeof v === 'string' ? v : '')
+  return {
+    summary: text(reply.summary),
+    watch: (Array.isArray(reply.watch) ? reply.watch : []).filter((w) => typeof w?.ingredient === 'string').map((w) => ({ ingredient: w.ingredient, why: text(w.why), try: text(w.try) })),
+    safe: text(reply.safe),
+    plan: (Array.isArray(reply.plan) ? reply.plan : []).filter((p): p is string => typeof p === 'string'),
+  }
+}
+
 export interface WebRecipe {
   name: string
   category: string

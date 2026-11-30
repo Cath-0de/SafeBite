@@ -299,6 +299,22 @@ a.card:hover { border-color: var(--accent); }
 .log-body { flex: 1; min-width: 0; }
 .log-actions { display: flex; align-items: center; gap: 0.25rem 0.75rem; flex-wrap: wrap; margin-top: 0.25rem; }
 .log-actions .btn { padding-inline: 0.5rem; }
+/* Food patterns on the meal log (FoodPatterns.tsx). */
+.patterns { max-width: 640px; margin-bottom: 1.5rem; }
+.patterns details { margin: 0.5rem 0 1rem; }
+.patterns summary { cursor: pointer; color: var(--accent); }
+.pattern-list { list-style: none; padding: 0; margin: 0 0 1rem; display: flex; flex-direction: column; gap: 0.75rem; }
+.pattern { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.75rem 1rem; }
+.pattern p { margin: 0.35rem 0; }
+.pattern-head { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.pattern-bars { display: grid; grid-template-columns: 4.5rem 1fr; gap: 0.3rem 0.5rem; align-items: center; font-size: 0.8rem; color: var(--muted); }
+.bar { display: block; height: 0.6rem; min-width: 0.3rem; border-radius: 999px; background: var(--border); }
+.bar-trigger { background: var(--contains); }
+.bar-safe { background: var(--safe); }
+.guide { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 0.5rem; }
+.guide h4 { margin: 1rem 0 0.25rem; }
+.guide-list { padding-left: 1.1rem; }
+.guide-list li { margin-bottom: 0.5rem; }
 .field-hint { display: block; font-size: 0.85rem; margin: -0.5rem 0 0.5rem; }
 .log-dialog { width: min(560px, calc(100vw - 2rem)); }
 .log-dialog .setup fieldset, .log-dialog .field { margin: 1.25rem 0; }
@@ -364,3 +380,4 @@ a.card:hover { border-color: var(--accent); }
 .swatch-grid span { display: block; height: 48px; }
 .swatch-grid p { margin: 0; padding: 0.4rem 0.6rem; }
 .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin: 0.75rem 0 1.5rem; }
+.guide .stale { opacity: 0.6; }

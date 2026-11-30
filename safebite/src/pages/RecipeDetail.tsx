@@ -4,6 +4,7 @@
 // use instead. Any other ingredient has "Can't eat this?" for the same advice. The recipe is looked up by the id in the URL, so
 // the page also works when refreshed or opened from a shared link. Recipes
 // users wrote get a "Not verified" tag, and their owner can edit or delete them.
+// Signed-in users can add the recipe to their meal log (LogMealDialog, filled in from it).
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { Meal } from '../api/mealdb'
@@ -15,6 +16,7 @@ import { getRecipe, isUserRecipeId, USER_RECIPE_PREFIX } from '../lib/recipes'
 import Button from '../components/Button'
 import Chip from '../components/Chip'
 import IngredientList, { type AdviceMap } from '../components/IngredientList'
+import LogMealDialog from '../components/LogMealDialog'
 import SafetyBadge from '../components/SafetyBadge'
 import SaveButton from '../components/SaveButton'
 import UnverifiedTag from '../components/UnverifiedTag'
@@ -66,6 +68,9 @@ export default function RecipeDetail() {
   // Still loading while what's loaded belongs to a different key.
   const current = loaded?.key === key ? loaded : null
   const [deleteError, setDeleteError] = useState('')
+  // The "Log this meal" popup, and whether this recipe was just logged.
+  const [logging, setLogging] = useState(false)
+  const [loggedId, setLoggedId] = useState('')
 
   // Fetch the recipe whenever the id in the URL (or, for user recipes, the user) changes.
   useEffect(() => {
@@ -195,11 +200,13 @@ export default function RecipeDetail() {
           {/* Only shown when the API has these links for the recipe. */}
           <div className="actions">
             {meal.youtube && <a className="button" href={meal.youtube} target="_blank" rel="noreferrer">Watch video</a>}
+            {user && <Button variant="primary" onClick={() => setLogging(true)}>Log this meal</Button>}
             {meal.source && <a className="button" href={meal.source} target="_blank" rel="noreferrer">Original recipe</a>}
             {mine && <Link className="button" to={`/recipes/${meal.id}/edit`}>Edit</Link>}
             {mine && <Button variant="ghost" onClick={onDelete}>Delete</Button>}
           </div>
           {deleteError && <p className="error">{deleteError}</p>}
+          {loggedId === meal.id && <p role="status">Added to your meal log. <Link to="/log">View your log</Link></p>}
         </div>
       </div>
 
@@ -219,6 +226,13 @@ export default function RecipeDetail() {
         <h2>Instructions</h2>
         {steps.map((s, n) => <p key={n}>{s}</p>)}
       </section>
+      {logging && (
+        <LogMealDialog
+          recipe={meal}
+          onClose={() => setLogging(false)}
+          onSaved={() => { setLogging(false); setLoggedId(meal.id) }}
+        />
+      )}
     </article>
   )
 }

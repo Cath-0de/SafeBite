@@ -8,6 +8,9 @@ import type { AllergyDetails } from './allergens'
 export type CurrentState = 'flare' | 'remission'
 export type EnergyLevel = 'low' | 'medium' | 'high'
 export type MealType = 'breakfast' | 'lunch' | 'dinner' | 'snack'
+// UC symptoms and when they started after a meal (choices in lib/meals.ts).
+export type Symptom = 'urgency' | 'cramping' | 'bloating' | 'diarrhea' | 'blood'
+export type Onset = '1h' | '4h' | '12h' | 'next-day'
 
 // profiles/{uid}: one document per user, keyed by their Firebase Auth uid.
 export interface Profile {
@@ -45,6 +48,10 @@ export interface MealLog {
   recipeThumbnail?: string // that recipe's picture, for the log card
   ingredients?: string[] // lowercase names; filled from the recipe and editable, for finding trigger foods later
   symptomScore: number // 0-10
+  symptoms?: Symptom[] // UC symptoms when logged
+  bowelMovements?: number // that day so far, 0-30
+  // The later "How do you feel now?" check-in, since UC reactions often come hours after eating.
+  followUp?: { at: Timestamp; symptomScore: number; symptoms?: Symptom[]; bowelMovements?: number; onset?: Onset }
   notes?: string
 }
 

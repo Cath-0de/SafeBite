@@ -7,6 +7,7 @@
 //   POST /ai/swaps        { recipe, ingredients, items: [{ ingredient, reason }], avoid } → { swaps: [{ ingredient, canOmit, replacement, note }] }
 //   POST /ai/product      { barcode, name?, brand? }            →  { product: { name, brand, ingredientsText, sources } | null }
 //   POST /ai/recipes      { query, avoid }                      →  { recipes: [{ name, category, area, url, ingredients: [{ name, measure }], instructions }] }
+//   POST /ai/insights     { patterns: [{ ingredient, kind, meals, withIt, without, onset?, related? }], together: [{ foods, meals }], meals: [{ meal, score, symptoms, ingredients, note }], flare, hasUC, allergies } → { summary, watch: [{ ingredient, why, try }], safe, plan: string[] }
 // The /ai routes use Groq (console.groq.com). Model names are in wrangler.toml,
 // so a retired model can be swapped without changing this code.
 
@@ -316,7 +317,88 @@ Reply with a JSON object {"swaps": [{"ingredient": "<exactly as written above>",
   return result
 }
 
+// Turns trigger-food patterns the app found in a user's meal log into a short
+// guide, using only those numbers and the logged meals behind them
+// (retrieval-augmented, so the model doesn't invent patterns). Every food the
+// guide names must be one the app found. Not cached: it's one person's health data.
+const ONSET_WORDS: Record<string, string> = { '1h': 'within an hour', '4h': '1-4 hours later', '12h': '4-12 hours later', 'next-day': 'the next day' }
+
+async function explainInsights(body: Record<string, unknown>, env: Env) {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10) / 10 : 0)
+  const patterns = (Array.isArray(body.patterns) ? body.patterns : [])
+    .slice(0, 10)
+    .map((p) => ({
+      ingredient: optionalStr(p?.ingredient, 100).toLowerCase(),
+      kind: p?.kind === 'safe' ? 'safe' : 'trigger',
+      meals: num(p?.meals),
+      withIt: num(p?.withIt),
+      without: num(p?.without),
+      onset: ONSET_WORDS[optionalStr(p?.onset, 10)] ?? '',
+      alsoHad: optionalStr(p?.alsoHad, 100).toLowerCase(),
+      related: ((Array.isArray(p?.related) ? p.related : []) as Record<string, unknown>[])
+        .slice(0, 6)
+        .map((r) => ({ name: optionalStr(r?.name, 100).toLowerCase(), family: optionalStr(r?.family, 60), meals: num(r?.meals), score: num(r?.score) }))
+        .filter((r) => r.name),
+    }))
+    .filter((p) => p.ingredient)
+  const together = (Array.isArray(body.together) ? body.together : [])
+    .slice(0, 5)
+    .map((t) => ({ foods: stringList(t?.foods, 2, 100), meals: num(t?.meals) }))
+    .filter((t) => t.foods.length === 2)
+  const meals = (Array.isArray(body.meals) ? body.meals : [])
+    .slice(0, 12)
+    .map((m) => ({ meal: optionalStr(m?.meal, 200), score: num(m?.score), symptoms: stringList(m?.symptoms, 5, 30), ingredients: stringList(m?.ingredients, 30, 100), note: optionalStr(m?.note, 200) }))
+    .filter((m) => m.meal)
+  if (!patterns.some((p) => p.kind === 'trigger')) throw new BadRequest('patterns must include at least one trigger')
+  const hasUC = body.hasUC !== false
+  const flare = hasUC && body.flare === true
+  const allergies = stringList(body.allergies, 30, 60)
+
+  const line = (p: (typeof patterns)[number]) =>
+    `- ${p.ingredient}: in ${p.meals} meals, average score ${p.withIt} with it vs ${p.without} without${p.onset ? `; symptoms usually got worse ${p.onset}` : ''}${p.alsoHad ? `; EVERY bad meal with it also had ${p.alsoHad}, so ${p.alsoHad} may be the real cause` : ''}` +
+    p.related.map((r) => `\n  - also in the log as ${r.name} (${r.family}): ${r.meals} meals, average ${r.score}`).join('')
+  const who = hasUC
+    ? `a person with ulcerative colitis (currently ${flare ? 'in a flare-up' : 'in remission'})${allergies.length ? ` who also avoids: ${allergies.join(', ')}` : ''}`
+    : `a person with food allergies or intolerances${allergies.length ? ` (already on their list and avoided: ${allergies.join(', ')})` : ''}. Their log may show reactions to foods that are NOT on their list yet`
+  const safety = hasUC
+    ? `Never tell them to stop medication, and suggest checking big diet changes with their doctor or dietitian.${flare ? ' They are in a flare-up, so lean on the better-day foods and avoid testing new triggers until it settles.' : ''}`
+    : `Hives, swelling, or an itchy or tingly mouth, lips or throat are allergic reactions and can get worse next time, so for any food linked to them NEVER suggest reintroducing it, eating it again, or testing it at home, not even in small amounts. For those foods, say to avoid it for now, check labels for its other names, and ask a doctor or allergist about allergy testing. Mild stomach symptoms without hives or swelling can be tested by leaving the food out for a week. Mention that trouble breathing or throat swelling needs emergency help.`
+  const prompt = `You are writing a short, friendly guide for ${who}.
+They log meals and rate how they feel afterwards from 0 (great) to 10 (awful). Their app compared meals with and without each ingredient.
+
+Foods that went with WORSE days:
+${patterns.filter((p) => p.kind === 'trigger').map(line).join('\n')}
+Foods that went with BETTER days:
+${patterns.filter((p) => p.kind === 'safe').map(line).join('\n') || '- none yet'}
+Eaten together often (so either could be the cause):
+${together.map((t) => `- ${t.foods.join(' and ')}: together in ${t.meals} meals`).join('\n') || '- none'}
+Some logged meals behind these, including ones that went fine:
+${meals.map((m) => `- "${m.meal}" scored ${m.score}${m.symptoms.length ? ` (${m.symptoms.join(', ')})` : ''}${m.note ? `, they wrote: "${m.note}"` : ''}; ingredients: ${m.ingredients.join(', ')}`).join('\n')}
+
+Rules: use ONLY the data above. Write at a 6th-grade reading level, speaking to them as "you". Only name foods listed above. Say these are patterns, not proof. Patterns from 3-4 meals are early signs. When a food also appears under other names, treat them as one food and name them. A worse-day food in meals that went fine may not be the cause: look at what the bad meals had in common instead, and say so. ${safety}
+Reply with a JSON object:
+{"summary": "<2 short sentences: the main thing their log shows>",
+ "watch": [{"ingredient": "<a worse-day food from above, exactly as written>", "why": "<1 sentence citing its numbers, timing or what they wrote>", "try": "<1 sentence: a specific swap, test or who to ask>"}],
+ "safe": "<1 sentence on building meals around the better-day foods, or empty>",
+ "plan": ["<3 steps for the next week, each starting with a verb, e.g. Swap your morning coffee for ...>"]}
+Put at most 3 foods in "watch", most important first. If two of them are eaten together, say how to test them separately.`
+  const reply = parseJson((await groq(env, env.GROQ_TEXT_MODEL, prompt, 'json', 1500)).content)
+  // The foods the app found, under any of their logged names or families.
+  const known = new Set(patterns.filter((p) => p.kind === 'trigger').flatMap((p) => [p.ingredient, ...p.related.flatMap((r) => [r.name, r.family.toLowerCase()])]))
+  const watch = (Array.isArray(reply.watch) ? reply.watch : []).flatMap((w: Record<string, unknown>) => {
+    const ingredient = optionalStr(w?.ingredient, 100).toLowerCase()
+    return known.has(ingredient) ? [{ ingredient, why: optionalStr(w?.why, 300), try: optionalStr(w?.try, 300) }] : []
+  }).slice(0, 3)
+  return {
+    summary: optionalStr(reply.summary, 600),
+    watch,
+    safe: optionalStr(reply.safe, 300),
+    plan: (Array.isArray(reply.plan) ? reply.plan : []).slice(0, 3).map((t) => optionalStr(t, 250)).filter(Boolean),
+  }
+}
+
 const AI_ROUTES: Record<string, (body: Record<string, unknown>, env: Env) => Promise<unknown>> = {
+  '/ai/insights': explainInsights,
   '/ai/swaps': recipeSwaps,
   '/ai/allergies': readAllergies,
   '/ai/ingredients': guessIngredients,

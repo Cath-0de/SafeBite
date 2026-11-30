@@ -1,17 +1,20 @@
 // The "Log a meal" popup on the Log page, also used to edit an entry: meal
-// type, what you ate, how you felt afterwards, ingredients and notes.
+// type, what you ate, how you felt afterwards (and any UC symptoms), ingredients and notes.
 // "What did you eat?" suggests the user's recently viewed and saved recipes;
 // picking one links the entry to that recipe and fills in its ingredients.
 // For anything else, "Suggest with AI" guesses the ingredients (lib/ai.ts).
+// Opened from a recipe's page (`recipe`), it starts filled in from that recipe.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Timestamp } from 'firebase/firestore'
 import { useAuth } from '../context/AuthContext'
 import { addMealLog, getRecentRecipes, getSavedRecipes, updateMealLog } from '../lib/db'
 import { aiConfigured, suggestIngredients } from '../lib/ai'
-import { MEAL_TYPES, parseIngredients, RATINGS } from '../lib/meals'
+import { MEAL_TYPES, parseCount, parseIngredients, RATINGS } from '../lib/meals'
 import { getRecipe } from '../lib/recipes'
-import type { MealLog, MealType } from '../lib/schema'
+import type { Meal } from '../api/mealdb'
+import type { MealLog, MealType, Symptom } from '../lib/schema'
 import Button from './Button'
+import SymptomFields from './SymptomFields'
 
 // A first guess at the meal type from the time of day; the user can change it.
 function guessMealType(): MealType {
@@ -23,21 +26,26 @@ type Suggestion = { id: string; name: string; thumbnail: string; source: 'Recent
 
 type Entry = MealLog & { id: string }
 
-export default function LogMealDialog({ entry, onClose, onSaved }: {
+export default function LogMealDialog({ entry, recipe: from, onClose, onSaved }: {
   entry?: Entry // the entry to edit; omitted for a new one
+  recipe?: Meal // for a new entry: the recipe it's for
   onClose: () => void
   onSaved: (entry: Entry) => void
 }) {
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
+  // UC symptom questions only for UC users (hasUC is missing on older profiles, which were all UC).
+  const hasUC = profile?.hasUC !== false
   const ref = useRef<HTMLDialogElement>(null)
   const [mealType, setMealType] = useState<MealType>(entry?.mealType ?? guessMealType())
-  const [meal, setMeal] = useState(entry?.mealDescription ?? '')
+  const [meal, setMeal] = useState(entry?.mealDescription ?? from?.name ?? '')
   // The recipe picked from the suggestions; only counts while the text still matches its name.
   const [recipe, setRecipe] = useState<{ id: string; name: string; thumbnail?: string } | null>(
-    entry?.recipeId ? { id: entry.recipeId, name: entry.mealDescription, thumbnail: entry.recipeThumbnail } : null,
+    entry?.recipeId ? { id: entry.recipeId, name: entry.mealDescription, thumbnail: entry.recipeThumbnail } : from ? { id: from.id, name: from.name, thumbnail: from.thumbnail } : null,
   )
   const [score, setScore] = useState<number | null>(entry?.symptomScore ?? null)
-  const [ingredients, setIngredients] = useState(entry?.ingredients?.join(', ') ?? '')
+  const [symptoms, setSymptoms] = useState<Symptom[]>(entry?.symptoms ?? [])
+  const [bowelMovements, setBowelMovements] = useState(entry?.bowelMovements?.toString() ?? '')
+  const [ingredients, setIngredients] = useState(entry?.ingredients?.join(', ') ?? from?.ingredients.map((i) => i.name).join(', ') ?? '')
   // The last recipe picked, so a slow ingredient fetch for an earlier pick is ignored.
   const lastPicked = useRef('')
   const [suggesting, setSuggesting] = useState(false)
@@ -141,6 +149,10 @@ export default function LogMealDialog({ entry, onClose, onSaved }: {
         recipeId: linked?.id,
         recipeThumbnail: linked?.thumbnail,
         symptomScore: score,
+        symptoms: symptoms.length ? symptoms : undefined,
+        bowelMovements: parseCount(bowelMovements),
+        // Editing the meal keeps its later check-in.
+        followUp: entry?.followUp,
         ingredients: list.length ? list : undefined,
         notes: notes.trim() || undefined,
       }
@@ -244,6 +256,8 @@ export default function LogMealDialog({ entry, onClose, onSaved }: {
             </div>
           </fieldset>
 
+          {hasUC && <SymptomFields symptoms={symptoms} onSymptoms={setSymptoms} bowelMovements={bowelMovements} onBowelMovements={setBowelMovements} />}
+
           <div className="field">
             <label className="field-label" htmlFor="meal-ingredients">Ingredients <span className="muted">(optional)</span></label>
             <span className="muted field-hint">Filled in when you pick a recipe. Separate with commas; edit if you changed anything.</span>
@@ -258,7 +272,7 @@ export default function LogMealDialog({ entry, onClose, onSaved }: {
 
           <label className="field">
             <span className="field-label">Notes <span className="muted">(optional)</span></span>
-            <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything else worth remembering?" maxLength={2000} />
+            <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={hasUC ? 'Anything else worth remembering?' : 'Any reaction? e.g. itchy mouth, hives, stomach ache'} maxLength={2000} />
           </label>
 
           {error && <p className="error">{error}</p>}
